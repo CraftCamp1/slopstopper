@@ -63,6 +63,7 @@ import sys
 from pathlib import Path
 
 from slopstopper import comment as comment_mod
+from slopstopper.checks._contract import EXIT_CANNOT_RUN
 
 
 def _gh_available() -> bool:
@@ -250,11 +251,11 @@ def emit_pr_comment(
     """
     if not _gh_available():
         print("❌ gh CLI is not available, and --target pr-comment needs it", file=sys.stderr)
-        return 1
+        return EXIT_CANNOT_RUN
 
     context = _pr_context()
     if context is None:
-        return 1
+        return EXIT_CANNOT_RUN
     repo, pr = context
     marker = comment_mod.CHECK_MARKER.format(name=check_name or "")
 
@@ -263,7 +264,7 @@ def emit_pr_comment(
 
     if not report_path.exists():
         print(f"❌ Report not found at {report_path}", file=sys.stderr)
-        return 1
+        return EXIT_CANNOT_RUN
 
     body = comment_mod.build_body(
         check_name or "",
@@ -351,7 +352,7 @@ def emit_pr_summary() -> int:
     """
     if not _gh_available():
         print("❌ gh CLI is not available, and the PR summary needs it", file=sys.stderr)
-        return 1
+        return EXIT_CANNOT_RUN
 
     context = _summary_pr_context()
     if context is None:
@@ -359,7 +360,7 @@ def emit_pr_summary() -> int:
     repo, pr, head_sha = context
     if not head_sha:
         print("❌ Could not resolve the head commit for this PR", file=sys.stderr)
-        return 1
+        return EXIT_CANNOT_RUN
 
     runs = _list_workflow_runs(repo, head_sha)
     body = comment_mod.build_summary(runs, head_sha=head_sha)
@@ -520,14 +521,14 @@ def emit_issue(
     """
     if not _gh_available():
         print("❌ gh CLI is not available, and --target issue needs it", file=sys.stderr)
-        return 1
+        return EXIT_CANNOT_RUN
     if not report_path.exists():
         print(f"❌ Report not found at {report_path}", file=sys.stderr)
-        return 1
+        return EXIT_CANNOT_RUN
 
     labels = _augment_labels(labels)
     sha = _commit_sha()
-    body = report_path.read_text()
+    body = comment_mod.fit_report(report_path.read_text())
 
     footer_lines: list[str] = []
     if sha:
@@ -570,7 +571,7 @@ def _close_issue(labels: list[str], close_comment: str, check_name: str | None =
     """
     if not _gh_available():
         print("❌ gh CLI is not available, and --on-pass=close needs it", file=sys.stderr)
-        return 1
+        return EXIT_CANNOT_RUN
     labels = _augment_labels(labels)
     existing = _find_existing_issue(labels, check_name)
     if existing is None:
@@ -615,7 +616,24 @@ def last_exit(check_name: str) -> int | None:
         return None
 
 
+_STATUS_BY_EXIT = {0: "pass", 1: "fail", 2: "error"}
+
+
+def status_from_last_exit(check_name: str | None) -> str:
+    """The status to report when none was passed: what the last run of the
+    check exited with, or 'fail' when no run was recorded."""
+    code = last_exit(check_name) if check_name else None
+    return _STATUS_BY_EXIT.get(code, "fail")
+
+
 # ── public dispatcher ────────────────────────────────────────────
+
+# The META keys each target reads. A check declares only those for the
+# targets its workflow uses.
+_REQUIRED_META = {
+    "pr-comment": ("report_path", "comment_discriminator"),
+    "issue": ("report_path", "issue_title", "issue_labels", "issue_followup"),
+}
 
 
 def emit(
@@ -624,7 +642,7 @@ def emit(
     *,
     check_name: str | None = None,
     on_pass: str | None = None,
-    status: str = "fail",
+    status: str | None = None,
 ) -> int:
     """Route --target {pr-comment, issue} to the corresponding emitter.
 
@@ -634,13 +652,23 @@ def emit(
     branch from open/update to comment-and-close. It is the post-success
     twin of the post-failure open path.
     """
+    missing = [key for key in _REQUIRED_META.get(target, ()) if key not in meta]
+    if missing:
+        # Not every check tracks an issue or posts a comment; say which
+        # rather than fail on the missing key.
+        print(
+            f"❌ {check_name or 'this check'} does not support --target {target} "
+            f"(its META has no {', '.join(missing)})",
+            file=sys.stderr,
+        )
+        return EXIT_CANNOT_RUN
     report_path = Path(meta["report_path"])
     if target == "pr-comment":
         return emit_pr_comment(
             report_path,
             meta["comment_discriminator"],
             check_name=check_name,
-            status=status,
+            status=status or status_from_last_exit(check_name),
             on_pass=on_pass,
         )
     if target == "issue":

@@ -103,7 +103,7 @@ def test_find_existing_pr_comment_returns_none_when_no_match():
 def test_emit_pr_comment_fails_when_gh_missing(monkeypatch, isolated_cwd, capsys):
     monkeypatch.setattr(emit, "_gh_available", lambda: False)
     rc = emit.emit_pr_comment(Path("report.md"), "discrim")
-    assert rc == 1
+    assert rc == 2  # could not run, not a verdict
     assert "gh CLI is not available" in capsys.readouterr().err
 
 
@@ -117,7 +117,7 @@ def test_emit_pr_comment_fails_when_report_missing(monkeypatch, isolated_cwd, ca
     monkeypatch.setattr(emit, "_repo_slug", lambda: "owner/repo")
     monkeypatch.setattr(emit, "_pr_number_from_event", lambda: 42)
     rc = emit.emit_pr_comment(Path("nonexistent.md"), "discrim", check_name="hygiene:docs-size")
-    assert rc == 1
+    assert rc == 2  # could not run, not a verdict
     assert "Report not found" in capsys.readouterr().err
 
 
@@ -127,7 +127,7 @@ def test_emit_pr_comment_fails_when_no_pr_number(monkeypatch, isolated_cwd, caps
     monkeypatch.setattr(emit, "_repo_slug", lambda: "owner/repo")
     monkeypatch.setattr(emit, "_pr_number_from_event", lambda: None)
     rc = emit.emit_pr_comment(Path("report.md"), "discrim")
-    assert rc == 1
+    assert rc == 2  # could not run, not a verdict
     assert "No PR detected" in capsys.readouterr().err
 
 
@@ -317,7 +317,7 @@ def test_emit_issue_updates_existing_and_comments(monkeypatch, isolated_cwd, cap
 def test_emit_issue_fails_when_gh_missing(monkeypatch, isolated_cwd, capsys):
     monkeypatch.setattr(emit, "_gh_available", lambda: False)
     rc = emit.emit_issue(Path("nope.md"), "T", ["L"], "F")
-    assert rc == 1
+    assert rc == 2  # could not run, not a verdict
     assert "gh CLI is not available" in capsys.readouterr().err
 
 
@@ -472,7 +472,7 @@ def test_close_issue_noops_when_no_match(monkeypatch, capsys):
 def test_close_issue_fails_when_gh_missing(monkeypatch, capsys):
     monkeypatch.setattr(emit, "_gh_available", lambda: False)
     rc = emit._close_issue(["test-label"], "✅ now passing")
-    assert rc == 1
+    assert rc == 2  # could not run, not a verdict
     assert "gh CLI is not available" in capsys.readouterr().err
 
 
@@ -979,3 +979,38 @@ def test_an_unlabelled_issue_is_still_found_updated_and_closed(monkeypatch, isol
     assert list(repo.issues) == [1] and "second failure" in repo.issues[1]["body"]
     assert emit._close_issue(["smoke"], "fixed", check_name="reliability:smoke") == 0
     assert repo.issues[1]["state"] == "closed"
+
+
+# ── lookup across pages, body size, metadata, default status ─────
+
+
+def test_a_target_the_check_has_no_metadata_for_is_exit_two_not_a_traceback(capsys):
+    meta = {"report_path": ".ss/reports/seo/seo-report.md", "comment_discriminator": "🔎 SEO"}
+    assert emit.emit("issue", meta, check_name="reliability:seo") == 2
+    err = capsys.readouterr().err
+    assert "reliability:seo does not support --target issue" in err
+    assert "issue_title" in err
+
+
+@pytest.mark.parametrize("code,status", [(0, "pass"), (1, "fail"), (2, "error"), (None, "fail")])
+def test_the_status_defaults_to_what_the_last_run_exited_with(monkeypatch, code, status):
+    """Without --status the comment used to say "failed" for a passing check."""
+    monkeypatch.setattr(emit, "last_exit", lambda name: code)
+    assert emit.status_from_last_exit("hygiene:docs-size") == status
+    seen: dict = {}
+    monkeypatch.setattr(emit, "emit_pr_comment", lambda *a, **k: seen.update(k) or 0)
+    meta = {"report_path": "r.md", "comment_discriminator": "📚"}
+    emit.emit("pr-comment", meta, check_name="hygiene:docs-size")
+    assert seen["status"] == status
+    emit.emit("pr-comment", meta, check_name="hygiene:docs-size", status="warn")
+    assert seen["status"] == "warn"
+
+
+def test_every_registered_check_declares_the_keys_for_a_pr_comment():
+    import sys
+    from slopstopper import checks
+    for name, run in checks.REGISTRY.items():
+        meta = getattr(sys.modules[run.__module__], "META", None)
+        if meta:
+            missing = [k for k in emit._REQUIRED_META["pr-comment"] if k not in meta]
+            assert not missing, f"{name} META lacks {missing}"

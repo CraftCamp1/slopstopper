@@ -163,6 +163,69 @@ def test_a_tools_header_without_a_trailing_newline_still_takes_the_pin(tmp_path)
     assert _read_pin(target) == __version__
 
 
+@pytest.mark.parametrize("name", ["Taskfile.yaml", "taskfile.yml", "Taskfile.dist.yml"])
+def test_an_existing_taskfile_under_another_name_is_not_shadowed(tmp_path, name):
+    """Task finds Taskfile.yml first, so writing one beside the adopter's
+    Taskfile.yaml would stop their own tasks resolving."""
+    target = _make_minimal_target(tmp_path)
+    (target / name).write_text('version: "3"\ntasks:\n  build:\n    cmds: [echo hi]\n')
+    result = _run_install(target, args=["--no-hooks", "--no-skills"])
+    assert result.returncode == 0, result.stderr
+    assert sorted(p.name for p in target.glob("[Tt]askfile*")) == sorted([name, "Taskfile.ss.yml"])
+    assert f"{name} already exists" in result.stdout + result.stderr
+    assert "taskfile: ./Taskfile.ss.yml" in result.stdout
+
+
+def test_a_taskfile_yaml_that_already_includes_the_shim_needs_nothing(tmp_path):
+    target = _make_minimal_target(tmp_path)
+    (target / "Taskfile.yaml").write_text("version: '3'\nincludes:\n  ss:\n    taskfile: ./Taskfile.ss.yml\n")
+    result = _run_install(target, args=["--no-hooks", "--no-skills"])
+    assert not (target / "Taskfile.yml").exists()
+    assert "Taskfile.yaml already references Taskfile.ss.yml" in result.stdout
+
+
+def test_a_tools_header_with_a_trailing_comment_still_takes_the_pin(tmp_path):
+    """The pin used to be reported as written while the file was unchanged,
+    leaving CI with no slopstopper binary."""
+    target = _make_minimal_target(tmp_path)
+    (target / "mise.toml").write_text('[tools] # my tools\npython = "3.12"\n')
+    result = _run_install(target, args=["--no-hooks", "--no-skills"])
+    assert result.returncode == 0, result.stderr
+    text = (target / "mise.toml").read_text()
+    assert text.startswith("[tools] # my tools\n")
+    assert f'"pipx:slopstopper-cli" = "{__version__}"' in text
+    assert 'python = "3.12"' in text
+    assert "pinned in mise.toml" in result.stdout
+
+
+def test_an_inline_tools_table_is_left_alone_and_said_so(tmp_path):
+    """Appending a `[tools]` table beside `tools = { … }` is invalid TOML."""
+    target = _make_minimal_target(tmp_path)
+    original = 'tools = { python = "3.12" }\n'
+    (target / "mise.toml").write_text(original)
+    result = _run_install(target, args=["--no-hooks", "--no-skills"])
+    assert result.returncode == 0, result.stderr
+    assert (target / "mise.toml").read_text() == original
+    out = result.stdout + result.stderr
+    assert "inline table" in out and "is not pinned in mise.toml" in out
+    assert "pinned in mise.toml\n" not in result.stdout.replace("is not pinned in mise.toml", "")
+
+
+def test_a_node_key_under_another_table_is_not_a_node_pin(tmp_path):
+    target = _make_minimal_target(tmp_path)
+    (target / "mise.toml").write_text('[env]\nnode = "production"\n')
+    assert _run_install(target, args=["--no-hooks", "--no-skills"]).returncode == 0
+    text = (target / "mise.toml").read_text()
+    assert '"node" = "20"' in text and 'node = "production"' in text
+
+
+def test_a_node_line_in_tool_versions_suppresses_the_node_seed(tmp_path):
+    target = _make_minimal_target(tmp_path)
+    (target / ".tool-versions").write_text("nodejs 22.11.0\n")
+    assert _run_install(target, args=["--no-hooks", "--no-skills"]).returncode == 0
+    assert '"node"' not in (target / "mise.toml").read_text()
+
+
 def test_a_node_version_file_suppresses_the_node_seed(tmp_path):
     target = _make_minimal_target(tmp_path)
     (target / ".node-version").write_text("18\n")
@@ -951,3 +1014,47 @@ def test_installing_into_a_subdirectory_leaves_the_repos_hooks_alone(tmp_path):
     out = result.stdout + result.stderr
     assert "subdirectory of its git repository" in out
     assert "will not run in CI" in out
+
+
+# ── papercuts: a package.json with a null section, the profile hint, --no-task ──
+
+
+@pytest.mark.parametrize("manifest", ['{"name": "x", "devDependencies": null}', '{"name": "x", "devDependencies": []}', "[]"])
+def test_an_odd_package_json_does_not_stop_the_install_half_way(tmp_path, manifest):
+    """A null or non-object devDependencies raised after the workflows were
+    written and before the seeds, .gitignore, hook and skills."""
+    target = _make_minimal_target(tmp_path)
+    (target / "package.json").write_text(manifest)
+    result = _run_install(target, args=["--no-hooks", "--no-skills"])
+    assert result.returncode == 0, result.stderr
+    assert "Installation complete" in result.stdout
+    assert ".ss/" in (target / ".gitignore").read_text()
+
+
+def test_a_null_dev_dependencies_section_takes_the_suites(tmp_path):
+    target = _make_minimal_target(tmp_path)
+    (target / "package.json").write_text('{"name": "x", "devDependencies": null}')
+    assert _run_install(target, args=["--no-hooks", "--no-skills"]).returncode == 0
+    assert "@playwright/test" in (target / "package.json").read_text()
+
+
+def test_the_repos_own_location_does_not_count_as_build_output(tmp_path):
+    """A repo checked out under …/build/ had every file skipped as build
+    output, so the banner suggested the wrong profile."""
+    from slopstopper import profiles
+    root = tmp_path / "build" / "site"
+    (root / "src").mkdir(parents=True)
+    (root / "src/index.html").write_text("<html></html>")
+    (root / "dist").mkdir()
+    (root / "dist/index.html").write_text("<html></html>")
+    assert profiles._first_match(root, ("**/index.html",)) == "src/index.html"
+
+
+def test_a_plain_re_run_over_a_no_task_install_says_it_rewrote_the_workflows(tmp_path):
+    target = _make_minimal_target(tmp_path)
+    assert _run_install(target, args=["--no-task", "--no-hooks", "--no-skills"]).returncode == 0
+    again = _run_install(target, args=["--no-task", "--no-hooks", "--no-skills"])
+    assert "wrote them back" not in again.stdout + again.stderr
+    plain = _run_install(target, args=["--no-hooks", "--no-skills"])
+    assert plain.returncode == 0
+    assert "wrote them back to `task ss:*`" in plain.stdout + plain.stderr

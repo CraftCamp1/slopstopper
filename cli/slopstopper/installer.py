@@ -135,21 +135,35 @@ def _run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
 TASKFILE_INCLUDE = "version: '3'\n\nincludes:\n  ss:\n    taskfile: ./Taskfile.ss.yml\n"
 
 
+# Every name Task looks for, in the order it looks. A Taskfile.yml written
+# beside an adopter's Taskfile.yaml would be found first and hide their tasks.
+TASKFILE_NAMES = (
+    "Taskfile.yml", "taskfile.yml", "Taskfile.yaml", "taskfile.yaml",
+    "Taskfile.dist.yml", "taskfile.dist.yml", "Taskfile.dist.yaml", "taskfile.dist.yaml",
+)
+
+
+def existing_taskfile(target: Path) -> Path | None:
+    """The adopter's own Taskfile, under whichever name Task supports."""
+    present = {p.name for p in target.iterdir() if p.is_file()} if target.is_dir() else set()
+    return next((target / name for name in TASKFILE_NAMES if name in present), None)
+
+
 def install_taskfiles(root: Path, target: Path) -> None:
     _copy(root / suite.TASKFILE, target / suite.TASKFILE)
     output.success("Taskfile.ss.yml installed (refreshed)")
-    taskfile = target / "Taskfile.yml"
-    if not taskfile.is_file():
-        _write(taskfile, TASKFILE_INCLUDE)
+    taskfile = existing_taskfile(target)
+    if taskfile is None:
+        _write(target / "Taskfile.yml", TASKFILE_INCLUDE)
         output.success("Taskfile.yml installed")
         return
     text = _read(taskfile)
     if re.search(r"^\s+ss:\s*$", text, re.M) or "Taskfile.ss.yml" in text:
-        output.info("Taskfile.yml already references Taskfile.ss.yml, so no changes are needed")
+        output.info(f"{taskfile.name} already references Taskfile.ss.yml, so no changes are needed")
         return
-    output.warn("Taskfile.yml already exists, so leaving it alone.")
+    output.warn(f"{taskfile.name} already exists, so leaving it alone.")
     _line()
-    _line("  Add the following block to your existing Taskfile.yml so the")
+    _line(f"  Add the following block to your existing {taskfile.name} so the")
     _line("  SlopStopper tasks become available as 'task ss:<name>':")
     _line()
     _line("    includes:")
@@ -217,26 +231,40 @@ def mise_config_path(target: Path) -> Path:
     return target / "mise.toml"
 
 
-def _tool_pattern(key: str) -> re.Pattern[str]:
-    return re.compile(rf'^\s*"?{re.escape(key)}"?\s*=', re.M)
+_TOOLS_HEADER = re.compile(r"^[ \t]*\[tools\][ \t]*(#.*)?$", re.M)
+_INLINE_TOOLS = re.compile(r"^[ \t]*tools[ \t]*=[ \t]*\{", re.M)
+
+
+def _tools_section(text: str) -> str:
+    """The body of the `[tools]` table: the lines after its header up to the
+    next table. A key of the same name under another table (`node` under
+    `[env]`) is not a tool."""
+    header = _TOOLS_HEADER.search(text)
+    if not header:
+        return ""
+    rest = text[header.end():]
+    following = re.search(r"^[ \t]*\[", rest, re.M)
+    return rest[:following.start()] if following else rest
+
+
+def _mise_tools(cfg: Path) -> str:
+    return _tools_section(_read(cfg)) if cfg.is_file() else ""
 
 
 def has_mise_tool(cfg: Path, key: str) -> bool:
-    return cfg.is_file() and bool(_tool_pattern(key).search(_read(cfg)))
+    return bool(re.search(rf'^\s*"?{re.escape(key)}"?\s*=', _mise_tools(cfg), re.M))
 
 
 def read_mise_tool(cfg: Path, key: str) -> str | None:
     """The version a [tools] entry pins, or None when there is no entry."""
-    if not cfg.is_file():
-        return None
-    match = re.search(rf'^\s*"?{re.escape(key)}"?\s*=\s*"([^"]*)"', _read(cfg), re.M)
+    match = re.search(rf'^\s*"?{re.escape(key)}"?\s*=\s*"([^"]*)"', _mise_tools(cfg), re.M)
     return match.group(1) if match else None
 
 
 def seed_mise_tool(cfg: Path, key: str, version: str) -> bool:
     """Add a [tools] entry when there is none: the file and the section are
     created when absent, other entries are left as they are. Returns whether
-    the entry was written."""
+    the entry is there afterwards because this call wrote it."""
     if has_mise_tool(cfg, key):
         return False
     line = f'"{key}" = "{version}"'
@@ -246,11 +274,18 @@ def seed_mise_tool(cfg: Path, key: str, version: str) -> bool:
     text = _read(cfg)
     if not text.endswith("\n"):
         text += "\n"
-    if re.search(r"^\[tools\]", text, re.M):
-        _write(cfg, re.sub(r"^\[tools\]\n", f"[tools]\n{line}\n", text, count=1, flags=re.M))
+    if _INLINE_TOOLS.search(text):
+        # A second `[tools]` table beside `tools = { … }` is invalid TOML.
+        output.warn(f"{cfg.name} declares its tools as an inline table, so it was left as it is.")
+        output.info(f"  Add this entry to it:  {line}")
+        return False
+    header = _TOOLS_HEADER.search(text)
+    if header:
+        # After the header line, whatever follows `[tools]` on it (a comment).
+        _write(cfg, f"{text[:header.end()]}\n{line}{text[header.end():]}")
     else:
         _write(cfg, text + f"\n[tools]\n{line}\n")
-    return True
+    return has_mise_tool(cfg, key)
 
 
 def read_legacy_key(cfg: Path, key: str) -> str | None:
@@ -279,7 +314,10 @@ def strip_legacy_key(cfg: Path, key: str, heading: str) -> None:
 
 
 def target_has_node_pin(target: Path, cfg: Path) -> bool:
-    return (target / ".node-version").is_file() or (target / ".nvmrc").is_file() or has_mise_tool(cfg, "node")
+    if (target / ".node-version").is_file() or (target / ".nvmrc").is_file() or has_mise_tool(cfg, "node"):
+        return True
+    tool_versions = target / ".tool-versions"
+    return tool_versions.is_file() and bool(re.search(r"^(nodejs|node)\s", _read(tool_versions), re.M))
 
 
 def seed_toolchain_pin(target: Path) -> str:
@@ -294,6 +332,8 @@ def seed_toolchain_pin(target: Path) -> str:
     strip_legacy_key(cfg, "node_version", "# ── Node version pin")
     if seed_mise_tool(mcfg, "pipx:slopstopper-cli", legacy or __version__):
         output.success(f"slopstopper-cli {legacy or __version__} pinned in {mcfg.name}")
+    elif not has_mise_tool(mcfg, "pipx:slopstopper-cli"):
+        output.warn(f"slopstopper-cli is not pinned in {mcfg.name}, so CI and the pre-push hook will not find it.")
     seed_mise_tool(mcfg, "task", "3")
     if not target_has_node_pin(target, mcfg):
         seed_mise_tool(mcfg, "node", DEFAULT_NODE_VERSION)
@@ -431,6 +471,15 @@ def rewrite_without_task(target: Path) -> None:
     output.success(f"Post-processed {transformed} workflow(s) for --no-task mode (invocations rewritten to slopstopper-cli)")
 
 
+def installed_without_task(target: Path) -> bool:
+    """Whether the workflows already here call the CLI directly, which is
+    what an earlier `--no-task` install leaves."""
+    return any(
+        re.search(r"^\s*run: slopstopper run ", _read(path), re.M)
+        for path in sorted((target / suite.WORKFLOWS_DIR).glob("ss-*.yml"))
+    )
+
+
 def sweep_disabled(target: Path, disabled: set[str]) -> None:
     """Remove disabled workflows the install loop did not cover: one from an
     older release, or one the adopter added and then listed."""
@@ -462,7 +511,15 @@ def install_package_json(root: Path, target: Path) -> None:
     except ValueError:
         output.warn("package.json: not valid JSON, so slopstopper's devDependencies were not added")
         return
-    existing = manifest.setdefault("devDependencies", {})
+    if not isinstance(manifest, dict):
+        output.warn("package.json: not a JSON object, so slopstopper's devDependencies were not added")
+        return
+    if manifest.get("devDependencies") is None:
+        manifest["devDependencies"] = {}
+    existing = manifest["devDependencies"]
+    if not isinstance(existing, dict):
+        output.warn("package.json: devDependencies is not an object, so slopstopper's were not added")
+        return
     added = [k for k in dev if k not in existing]
     conflicts = [f"{k}: existing={existing[k]} template={v}" for k, v in dev.items() if k in existing and existing[k] != v]
     if added:
@@ -1053,6 +1110,7 @@ def warn_if_not_repo_root(target: Path) -> None:
 def _install_steps(root: Path, target: Path, opts: Options) -> None:
     state = State()
     warn_if_not_repo_root(target)
+    without_task_before = installed_without_task(target)
     install_taskfiles(root, target)
     seed_config(root, target)
     if opts.profile:
@@ -1067,6 +1125,9 @@ def _install_steps(root: Path, target: Path, opts: Options) -> None:
         output.info("  see 'slopstopper profile show'; list one under workflows.enabled in .slopstopper.yml to keep it")
     if not opts.use_task:
         rewrite_without_task(target)
+    elif without_task_before:
+        output.warn("The workflows here called slopstopper-cli directly (--no-task); this run wrote them back to `task ss:*`.")
+        output.info("  Re-run with --no-task to keep that.")
     install_package_json(root, target)
     seed_templates(root, target)
     refresh_gitignore_block(root, target)
