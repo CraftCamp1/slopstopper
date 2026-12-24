@@ -144,14 +144,20 @@ def _gh(*args: str, capture: bool = False) -> subprocess.CompletedProcess[str]:
 
 
 def _list_pr_comments(repo: str, pr: int) -> list[dict]:
-    result = _gh("api", f"repos/{repo}/issues/{pr}/comments", capture=True)
+    result = _gh("api", "--paginate", "--slurp", f"repos/{repo}/issues/{pr}/comments", capture=True)
     if result.returncode != 0:
         return []
     try:
-        data = json.loads(result.stdout)
+        pages = json.loads(result.stdout)
     except json.JSONDecodeError:
         return []
-    return data if isinstance(data, list) else []
+    if not isinstance(pages, list):
+        return []
+    return [
+        comment
+        for page in pages if isinstance(page, list)
+        for comment in page if isinstance(comment, dict)
+    ]
 
 
 def _find_existing_pr_comment(

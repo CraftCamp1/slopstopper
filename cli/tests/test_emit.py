@@ -69,6 +69,23 @@ def test_pr_number_from_event_handles_malformed_json(monkeypatch, tmp_path):
 # ── PR comment ───────────────────────────────────────────────────
 
 
+def test_list_pr_comments_finds_report_on_later_page(monkeypatch):
+    first = [{"id": 1, "user": {"type": "User"}, "body": "question"}]
+    second = [{"id": 2, "user": {"type": "Bot"}, "body": "Test Report"}]
+
+    def gh(*args, capture):
+        assert capture
+        assert "repos/owner/repo/issues/42/comments" in args
+        pages = [first, second] if "--paginate" in args else [first]
+        data = pages if "--slurp" in args else first
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(data))
+
+    monkeypatch.setattr(emit, "_gh", gh)
+    comments = emit._list_pr_comments("owner/repo", 42)
+    assert comments == first + second
+    assert emit._find_existing_pr_comment(comments, "Test Report") == 2
+
+
 def test_find_existing_pr_comment_matches_bot_discriminator():
     comments = [
         {"id": 1, "user": {"type": "User"}, "body": "📚 Test Report (human-typed)"},
