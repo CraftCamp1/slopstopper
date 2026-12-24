@@ -553,7 +553,8 @@ def _print_results(issues: list[dict], summary: dict) -> None:
 
 def _missing_page(root: Path, host_config: tuple[Path, str] | None, configured: Path | None) -> int:
     if configured is not None:
-        where = f"`{configured.relative_to(root) if configured.is_absolute() else configured}`, the path privacy.page names"
+        rel = configured.relative_to(root) if configured.is_absolute() else configured
+        where = f"`{rel.as_posix()}`, the path privacy.page names"
     else:
         where = "any of `privacy.<ext>`, `privacy/index.<ext>`, `privacy/page.<ext>`, `privacy/+page.svelte` or `privacy/+page.md` (any directory except dependency, build and hidden ones)"
     host = host_config[1] if host_config else "the host"
