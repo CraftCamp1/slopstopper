@@ -55,6 +55,7 @@ instead.
 from __future__ import annotations
 
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -398,27 +399,37 @@ def _list_open_issues(*args: str) -> list[dict]:
     return [item for item in data if isinstance(item, dict)] if isinstance(data, list) else []
 
 
-def _find_existing_issue(labels: list[str], check_name: str | None = None) -> int | None:
-    """The open issue this check owns: the first with every label, else the
-    first whose body carries the check's marker.
+_CHECK_MARKER = re.compile(r"<!-- slopstopper:check=\S+ -->")
 
-    The marker pass is what finds an issue created without labels (see
-    `_create_issue`), so a repo that can't take labels still gets one
-    issue per check, updated and closed like any other.
+
+def _find_existing_issue(labels: list[str], check_name: str | None = None) -> int | None:
+    """The open issue this check owns.
+
+    An issue whose body carries the check's marker is the check's, with
+    or without its labels: that is what finds an issue created without
+    labels (see `_create_issue`), so a repo that can't take labels still
+    gets one issue per check. Failing a marker, the first issue with
+    every label is taken, unless it carries another check's marker: two
+    checks may share labels, and neither may update or close the
+    other's issue.
     """
+    marker = f"<!-- slopstopper:check={check_name} -->" if check_name else None
     label_args: list[str] = []
     for lbl in labels:
         label_args += ["--label", lbl]
-    for item in _list_open_issues(*label_args, "--json", "number"):
-        if isinstance(item.get("number"), int):
-            return item["number"]
-    if not check_name:
-        return None
-    marker = f"<!-- slopstopper:check={check_name} -->"
-    for item in _list_open_issues("--limit", "100", "--json", "number,body"):
-        if isinstance(item.get("number"), int) and marker in (item.get("body") or ""):
-            return item["number"]
-    return None
+    labelled = _numbered(_list_open_issues(*label_args, "--limit", "100", "--json", "number,body"))
+    if not marker:
+        return labelled[0][0] if labelled else None
+    everything = _numbered(_list_open_issues("--limit", "100", "--json", "number,body"))
+    for number, body in labelled + everything:
+        if marker in body:
+            return number
+    return next((number for number, body in labelled if not _CHECK_MARKER.search(body)), None)
+
+
+def _numbered(items: list[dict]) -> list[tuple[int, str]]:
+    """(number, body) for each listed issue that has a number."""
+    return [(item["number"], item.get("body") or "") for item in items if isinstance(item.get("number"), int)]
 
 
 _LABEL_COLOR = "5319e7"
