@@ -269,7 +269,7 @@ def _check_broken_links(md_path: Path) -> list[dict]:
             continue
         issues.append({
             "type": "broken_link",
-            "file": str(md_path),
+            "file": md_path.as_posix(),
             "line": _line_of(content, position),
             "message": f"Broken link: {written} points to a path that does not exist",
         })
@@ -284,7 +284,7 @@ def _check_task_references(md_path: Path, valid_tasks: set[str]) -> list[dict]:
         if task_name not in valid_tasks:
             issues.append({
                 "type": "stale_task_ref",
-                "file": str(md_path),
+                "file": md_path.as_posix(),
                 "line": _line_of(content, m.start()),
                 "message": f"Task reference `task {task_name}` not found in Taskfile.yml",
             })
@@ -299,7 +299,7 @@ def _check_workflow_references(md_path: Path, valid_workflows: set[str]) -> list
         if wf_name not in valid_workflows:
             issues.append({
                 "type": "stale_workflow_ref",
-                "file": str(md_path),
+                "file": md_path.as_posix(),
                 "line": _line_of(content, m.start()),
                 "message": f"Workflow reference `.github/workflows/{wf_name}` does not exist",
             })
@@ -310,7 +310,7 @@ def _check_workflow_references(md_path: Path, valid_workflows: set[str]) -> list
         if wf_name not in valid_workflows and not _ref_is_ignored(wf_name) and not _named_as_an_example(content, m):
             issues.append({
                 "type": "stale_workflow_ref",
-                "file": str(md_path),
+                "file": md_path.as_posix(),
                 "line": _line_of(content, m.start()),
                 "message": f"Workflow reference `{wf_name}` does not exist in `.github/workflows/`",
             })
@@ -416,7 +416,7 @@ def _check_source_file_references(md_path: Path) -> list[dict]:
             continue
         issues.append({
             "type": "stale_file_ref",
-            "file": str(md_path),
+            "file": md_path.as_posix(),
             "line": _line_of(content, m.start()),
             "message": f"Possible stale file reference: `{ref}` not found on disk",
         })
@@ -569,7 +569,7 @@ def _check_repo_links(path: Path, owner: str, repo: str) -> list[dict]:
         target = ref_and_path.split("/", 1)[1]
         issues.append({
             "type": "broken_repo_link",
-            "file": str(path),
+            "file": path.as_posix(),
             "line": _line_of(content, m.start()),
             "message": f"Link into this repo points at `{target}`, which does not exist",
         })
