@@ -63,12 +63,15 @@ hygiene:
     # track docs/ as it is; the structural budgets (entry-files tokens,
     # docs-structure lines and hops) are the ones that never move. Change
     # these only in a commit that says why.
-    max_total_size_kb: 270
+    max_total_size_kb: 280
     max_files: 38
   # Every piece of site and skill drift the repo review found lived in a
   # file the docs/-only scan never read. Scan those surfaces too.
   docs_accuracy:
     extra_paths: [app/*.html, .claude/skills/**/*.md]
+    # The docs name the files an adopter ejects (`slopstopper eject`), which
+    # this repo runs bundled and so never holds.
+    ignore_refs: [.ss/lighthouserc.json, .ss/tests/*]
   # The demo fixture carries a function over the cap on purpose (lesson
   # 2); .semgrepignore carries the same exclusion for Semgrep. See
   # docs/contributing/FIXTURE.md.

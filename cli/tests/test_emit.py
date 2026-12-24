@@ -813,7 +813,66 @@ def test_summary_exits_zero_when_the_event_has_no_pr(monkeypatch, tmp_path, caps
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
     monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
     monkeypatch.setattr(emit, "_gh_available", lambda: True)
+    monkeypatch.setattr(emit, "_gh", _gh_api({}))
     assert emit.emit_pr_summary() == 0
+    assert "No pull request" in capsys.readouterr().err
+
+
+def _gh_api(responses: dict[str, list[dict]], asked: list[str] | None = None):
+    """A `gh api <endpoint>` stand-in answering from `responses`."""
+
+    def fake(*args, capture=False):
+        endpoint = args[1]
+        if asked is not None:
+            asked.append(endpoint)
+        if endpoint not in responses:
+            return subprocess.CompletedProcess(args, 1, "", "HTTP 404")
+        return subprocess.CompletedProcess(args, 0, json.dumps(responses[endpoint]), "")
+
+    return fake
+
+
+def _run_event(monkeypatch, tmp_path, run: dict) -> None:
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"workflow_run": {"head_sha": "abc", "pull_requests": [], **run}}))
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
+    monkeypatch.setattr(emit, "_gh_available", lambda: True)
+
+
+def test_summary_finds_the_pr_of_a_dispatched_run_from_its_head_commit(monkeypatch, tmp_path):
+    """The preview checks are dispatched on the PR's branch, and their
+    completion carried no PR, so the summary never re-rendered after them."""
+    _run_event(monkeypatch, tmp_path, {"event": "workflow_dispatch", "head_branch": "feat-x"})
+    pulls = [
+        {"number": 30, "state": "closed", "head": {"sha": "abc"}},
+        {"number": 31, "state": "open", "head": {"sha": "abc"}},
+    ]
+    monkeypatch.setattr(emit, "_gh", _gh_api({"repos/owner/repo/commits/abc/pulls": pulls}))
+    assert emit._summary_pr_context() == ("owner/repo", 31, "abc")
+
+
+def test_summary_finds_a_fork_pr_by_its_owner_and_branch(monkeypatch, tmp_path):
+    """GitHub leaves `pull_requests` empty for a fork, whose head commit
+    is not one of this repo's, so a fork PR never got a summary."""
+    _run_event(monkeypatch, tmp_path, {
+        "event": "pull_request", "head_branch": "fix/typo",
+        "head_repository": {"owner": {"login": "someone"}},
+    })
+    asked: list[str] = []
+    by_branch = "repos/owner/repo/pulls?state=open&head=someone%3Afix%2Ftypo"
+    monkeypatch.setattr(emit, "_gh", _gh_api(
+        {by_branch: [{"number": 44, "state": "open", "head": {"sha": "abc"}}]}, asked))
+    assert emit._summary_pr_context() == ("owner/repo", 44, "abc")
+    assert asked == ["repos/owner/repo/commits/abc/pulls", by_branch]
+
+
+def test_summary_ignores_a_pr_whose_head_has_moved_on(monkeypatch, tmp_path, capsys):
+    """A run on an older commit must not be written up as the PR's status."""
+    _run_event(monkeypatch, tmp_path, {"event": "workflow_dispatch", "head_branch": "feat-x"})
+    pulls = [{"number": 31, "state": "open", "head": {"sha": "newer"}}]
+    monkeypatch.setattr(emit, "_gh", _gh_api({"repos/owner/repo/commits/abc/pulls": pulls}))
+    assert emit._summary_pr_context() is None
     assert "No pull request" in capsys.readouterr().err
 
 
@@ -1004,6 +1063,30 @@ def test_the_status_defaults_to_what_the_last_run_exited_with(monkeypatch, code,
     assert seen["status"] == status
     emit.emit("pr-comment", meta, check_name="hygiene:docs-size", status="warn")
     assert seen["status"] == "warn"
+
+
+@pytest.mark.parametrize(
+    ("passed", "recorded", "reported"),
+    [
+        # What 22 workflows pass for any non-zero exit of their check step.
+        ("fail", 2, "error"),
+        ("fail", 1, "fail"),
+        # No record (the step never reached the check): over-report.
+        ("fail", None, "fail"),
+        ("pass", 0, "pass"),
+        ("error", 2, "error"),
+        ("warn", 2, "warn"),
+    ],
+)
+def test_a_check_that_could_not_run_is_not_reported_as_a_failed_check(monkeypatch, passed, recorded, reported):
+    """A workflow knows only that its check step failed. `--status fail`
+    for an exit 2 posted "failed" on the PR when nothing was measured."""
+    monkeypatch.setattr(emit, "last_exit", lambda name: recorded)
+    seen: dict = {}
+    monkeypatch.setattr(emit, "emit_pr_comment", lambda *a, **k: seen.update(k) or 0)
+    meta = {"report_path": "r.md", "comment_discriminator": "🔍"}
+    emit.emit("pr-comment", meta, check_name="security:sast", status=passed)
+    assert seen["status"] == reported
 
 
 def test_every_registered_check_declares_the_keys_for_a_pr_comment():

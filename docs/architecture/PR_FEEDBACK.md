@@ -27,6 +27,11 @@ renders a single rolling comment covering every check:
 A green PR gets three lines and a group listing; a red one leads with
 the failures and folds the rest away.
 
+It re-renders each time a check finishes on the PR's head commit: the
+checks the pull request started, and the preview checks
+`ss-cloudflare-deployed.yml` dispatches on its branch once the preview is
+up. A pull request from a fork gets the summary too.
+
 **Compact per-check comments.** `slopstopper emit <check> --target
 pr-comment` no longer posts the report. It posts a verdict line, the
 failing items, and the report folded into a `<details>`:
@@ -75,6 +80,14 @@ failures. With no `--status`, the verdict is the exit code the check's
 last `slopstopper run` recorded (0 pass, 1 fail, 2 error), and `fail`
 when none was recorded, so a miswired workflow over-reports rather than
 silently greenwashing.
+
+A workflow passes `--status` from its check step's outcome, which is
+success or failure: it cannot tell a finding (exit 1) from a check that
+could not run (exit 2: a missing tool, a scanner that died). `emit` can,
+from the recorded exit code, so a `--status fail` over a recorded 2 is
+posted as `⚠️ could not run`, and `emit --target issue` neither opens
+nor closes an issue for it. The job still fails: a check that did not
+run is not a pass.
 
 A report too long for one comment (GitHub rejects a body over 65,536
 characters and posts nothing) is cut at a line end, with a line saying

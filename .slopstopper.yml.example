@@ -340,11 +340,13 @@ api:
     # positives because nothing is probed or guessed. Unset → only the
     # reachability probes below run, and the check says so.
     served_spec:
-    # Probe every documented path that takes no parameters. A 404 or 5xx
-    # means the spec describes a route that isn't there; a 405 proves the
-    # route exists and passes. Paths with parameters (/users/{id}) are
-    # never probed, because a 404 from one could mean "route missing" or
-    # merely "no such record", and this check can't tell those apart.
+    # Probe every documented path that takes no parameters and declares
+    # `get` (or only `head`), under api.base_path, or under the path of the
+    # spec's own servers[0].url when base_path is empty. A 404 or 5xx means
+    # the spec describes a route that isn't there. A path with neither
+    # method is listed and not probed. Paths with parameters (/users/{id})
+    # are never probed, because a 404 from one could mean "route missing"
+    # or merely "no such record", and this check can't tell those apart.
     probe_paths: true
     # Globs excluded from both the probing and the comparison. For routes
     # that are deliberately undeployed, or that differ per environment.
@@ -455,8 +457,10 @@ security:
     fail_on: error
   # security:licences judges every resolved dependency's licence (npm from
   # package-lock.json, Python from `pip inspect`) against the allowlist the
-  # dependency review also reads. A licence it cannot read as SPDX is
-  # reported, never failed.
+  # dependency review also reads. Any id on the SPDX License List is judged;
+  # free text it cannot read as SPDX is reported, never failed. On Python
+  # only the declared dependencies and what they require are judged, not
+  # everything installed in the interpreter.
   licences:
     policy: .github/dependency-review-config.yml
     # npm devDependencies, Python extras and Poetry dependency groups do not
@@ -521,7 +525,8 @@ hygiene:
     # trigger. False accepts soft links (and a soft link to the map).
     require_explicit_routes: true
     # CLAUDE.md must be exactly `@AGENTS.md`, so there is one agent entry
-    # point with nothing to drift. False accepts any content.
+    # point with nothing to drift. False accepts any content, or no
+    # CLAUDE.md at all.
     require_claude_include: true
   complexity:
     # Cyclomatic complexity (CCN) ceiling. Any function above this fails
@@ -548,9 +553,10 @@ hygiene:
     # ships; a typical adopter leaves this empty.
     extra_paths: []
     # Backtick-quoted paths a doc names on purpose although no checkout
-    # holds them: a file the program writes at run time, a generated file
-    # that is gitignored. Globs against the quoted text. Naming them beats
-    # the vaguer prose that avoids the check.
+    # holds them: a file the reader creates, a file an optional step
+    # writes. Globs against the quoted text. A path .gitignore ignores
+    # needs no entry. Naming them beats the vaguer prose that avoids the
+    # check.
     ignore_refs: []
   # ── hygiene:docs-structure ──────────────────────────────────────────
   docs_structure:
